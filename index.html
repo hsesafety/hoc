@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>STOP Card System</title>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
@@ -1067,6 +1068,9 @@ function buildXMLSpreadsheet(sheets) {
   return xml;
 }
 
+// ================================================================
+// EXPORT TO EXCEL (.xlsx, multi-sheet)
+// ================================================================
 function onExportRangeChange() {
   const type = $('exportRangeType').value;
   $('exportRangeMonth').style.display = type === 'month' ? 'inline-block' : 'none';
@@ -1107,7 +1111,12 @@ function exportToExcel() {
     showToast('Only HSEQ users can export', 'error');
     return;
   }
+  if (typeof XLSX === 'undefined') {
+    showToast('Excel library not loaded. Check your connection.', 'error');
+    return;
+  }
 
+  // ---- Range filter ----
   const rangeType = $('exportRangeType')?.value || 'all';
   let filtered = cloudCards.slice();
   let rangeLabel = 'All';
@@ -1162,7 +1171,7 @@ function exportToExcel() {
   const byDept     = toTable(groupBy(filtered, c => c.ResponsibleDepartment || c.Department));
   const byApproval = toTable(groupBy(filtered, c => c.Approval || 'pending'));
 
-  // Monthly trend (sorted chronologically)
+  // Monthly trend
   const monthlyMap = {};
   const monthlyKey = {};
   filtered.forEach(c => {
@@ -1176,37 +1185,62 @@ function exportToExcel() {
   });
   const monthlyRows = Object.entries(monthlyMap)
     .sort((a, b) => monthlyKey[a[0]] - monthlyKey[b[0]]);
-  const monthlyTotal = monthlyRows.reduce((s, r) => s + r[1], 0);
-  monthlyRows.push(['TOTAL', monthlyTotal]);
+  monthlyRows.push(['TOTAL', monthlyRows.reduce((s, r) => s + r[1], 0)]);
 
   // Safety checks (unsafe counts)
   const { lsr, gh } = buildSafetyCheckChartData(filtered);
   const lsrRows = Object.entries(lsr);
   const ghRows  = Object.entries(gh);
 
-  // ---- Build workbook ----
-  const sheets = [
-    { name: 'All Cards',        headers: rawHeaders,               rows: rawRows },
-    { name: 'By Type',          headers: ['Category', 'Count'],    rows: byType },
-    { name: 'By Status',        headers: ['Category', 'Count'],    rows: byStatus },
-    { name: 'By Area',          headers: ['Category', 'Count'],    rows: byArea },
-    { name: 'By Location',      headers: ['Category', 'Count'],    rows: byLocation },
-    { name: 'By Department',    headers: ['Category', 'Count'],    rows: byDept },
-    { name: 'By Approval',      headers: ['Category', 'Count'],    rows: byApproval },
-    { name: 'Monthly Trend',    headers: ['Month', 'Count'],       rows: monthlyRows },
-    { name: 'Life Saving Rules',headers: ['Rule', 'Unsafe Count'], rows: lsrRows },
-    { name: 'General Hazards',  headers: ['Hazard', 'Unsafe Count'], rows: ghRows }
-  ];
+  // ---- Build workbook with SheetJS ----
+  const wb = XLSX.utils.book_new();
 
-  const xml = buildXMLSpreadsheet(sheets);
-  const blob = new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8' });
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = `STOP_Cards_${rangeLabel}_${new Date().toISOString().slice(0,10)}.xls`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  // Helper: add a sheet from a 2D array (with header row)
+  const addSheet = (name, headers, rows) => {
+    const aoa = [headers, ...rows];
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
 
+    // Bold header row
+    const range = XLSX.utils.decode_range(ws['!ref']);
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const addr = XLSX.utils.encode_cell({ r: 0, c });
+      if (!ws[addr]) ws[addr] = { t: 's', v: '' };
+      ws[addr].s = {
+        font: { bold: true, color: { rgb: 'FFFFFFFF' } },
+        fill: { fgColor: { rgb: 'FF1A73E8' } },
+        alignment: { horizontal: 'center' }
+      };
+    }
+
+    // Column widths: longest cell in each column + padding
+    const widths = headers.map((h, i) => {
+      let max = String(h).length;
+      rows.forEach(r => {
+        const v = r[i] != null ? String(r[i]) : '';
+        if (v.length > max) max = v.length;
+      });
+      return { wch: Math.min(60, Math.max(12, max + 3)) };
+    });
+    ws['!cols'] = widths;
+
+    XLSX.utils.book_append_sheet(wb, ws, name.substring(0, 31));
+  };
+
+  // Order matters — most useful sheets first
+  addSheet('All Cards',      rawHeaders,            rawRows);
+  addSheet('By Type',        ['Category', 'Count'], byType);
+  addSheet('By Status',      ['Category', 'Count'], byStatus);
+  addSheet('By Area',        ['Category', 'Count'], byArea);
+  addSheet('By Location',    ['Category', 'Count'], byLocation);
+  addSheet('By Department',  ['Category', 'Count'], byDept);
+  addSheet('By Approval',    ['Category', 'Count'], byApproval);
+  addSheet('Monthly Trend',  ['Month', 'Count'],    monthlyRows);
+  addSheet('Life Saving Rules', ['Rule', 'Unsafe Count'], lsrRows);
+  addSheet('General Hazards',   ['Hazard', 'Unsafe Count'], ghRows);
+
+  // ---- Download ----
+  const filename = `STOP_Cards_${rangeLabel}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  XLSX.writeFile(wb, filename, { bookType: 'xlsx', compression: true });
   showToast(`Excel exported (${filtered.length} cards, ${rangeLabel})`, 'success');
 }
 function updateExportButtons() {
