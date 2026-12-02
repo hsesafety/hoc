@@ -11,6 +11,12 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <style>
     /* ===== Combined PDF / Selection ===== */
+    #combinedPdfBar .btn-selall {
+  background: rgba(255,255,255,.15);
+  color: #fff;
+}
+#combinedPdfBar .btn-selall:hover:not(:disabled) { background: rgba(255,255,255,.30); }
+#combinedPdfBar button:disabled { cursor: not-allowed; }
 .card-select-row {
   display: flex;
   align-items: center;
@@ -870,6 +876,9 @@
 <!-- Combined PDF floating action bar -->
 <div id="combinedPdfBar">
   <span class="count-badge"><i class="fas fa-check-square"></i> <span id="combinedPdfCount">0</span> selected</span>
+  <button class="btn-selall" onclick="selectAllVisible()">
+    <i class="fas fa-tasks"></i> Select All
+  </button>
   <button class="btn-gen" onclick="generateCombinedPDFNew()">
     <i class="fas fa-file-pdf"></i> Generate Combined PDF
   </button>
@@ -4707,11 +4716,97 @@ function toggleCardSelection(key, checked) {
 function updateCombinedPDFBar() {
   const bar = $('combinedPdfBar');
   if (!bar) return;
+
   const n = selectedCards.size;
   $('combinedPdfCount').textContent = n;
+
+  // Bar is hidden until at least one card is checked
   bar.style.display = n > 0 ? 'flex' : 'none';
+
+  // Generate button (still guarded)
+  const genBtn = bar.querySelector('.btn-gen');
+  if (genBtn) {
+    genBtn.disabled = n === 0;
+    genBtn.style.opacity = n === 0 ? '0.55' : '1';
+  }
+
+  // Select All is available whenever the bar is visible
+  const selBtn = bar.querySelector('.btn-selall');
+  if (selBtn) {
+    let hasCards = false;
+    if ($('panel-cloud')?.classList.contains('active')) {
+      hasCards = (typeof cloudFilteredCards !== 'undefined' && cloudFilteredCards.length > 0);
+    } else if ($('panel-mycards')?.classList.contains('active')) {
+      hasCards = (window._myCards || []).length > 0;
+    }
+    selBtn.disabled = !hasCards;
+    selBtn.style.opacity = !hasCards ? '0.55' : '1';
+  }
+}
+// Unified Select All – dispatches to the active panel
+function selectAllVisible() {
+  const onMyCards = !!$('panel-mycards')?.classList.contains('active');
+  const onCloud   = !!$('panel-cloud')?.classList.contains('active');
+
+  if (onCloud) {
+    if (typeof cloudFilteredCards === 'undefined' || cloudFilteredCards.length === 0) {
+      showToast('No cards to select', 'info');
+      return;
+    }
+    cloudFilteredCards.forEach(card => {
+      selectedCards.add(registerCardForLookup(card));
+    });
+    renderCloudCardsPage();
+    showToast(`Selected ${cloudFilteredCards.length} card(s)`, 'success');
+  } else if (onMyCards) {
+    const cards = window._myCards || [];
+    if (cards.length === 0) {
+      showToast('No cards to select', 'info');
+      return;
+    }
+    cards.forEach(card => {
+      selectedCards.add(registerCardForLookup(card));
+    });
+    loadMyCards();
+    showToast(`Selected ${cards.length} card(s)`, 'success');
+  } else {
+    showToast('Switch to My Cards or All Cards first', 'info');
+    return;
+  }
+  updateCombinedPDFBar();
 }
 
+// Keep the old names working if anything still calls them
+function selectAllCloudCards() { selectAllVisible(); }
+function selectAllMyCards()    { selectAllVisible(); }
+// Re-evaluate bar visibility when a tab is clicked
+document.querySelectorAll('#tabContainer .tab').forEach(tab => {
+  tab.addEventListener('click', () => setTimeout(updateCombinedPDFBar, 60));
+});
+
+// Wrap the two renderers so the bar reflects the freshly-rendered cards
+(function () {
+  const origMy    = window.renderMyCards;
+  const origCloud = window.renderCloudCardsPage;
+
+  if (typeof origMy === 'function') {
+    window.renderMyCards = function (...args) {
+      const r = origMy.apply(this, args);
+      updateCombinedPDFBar();
+      return r;
+    };
+  }
+  if (typeof origCloud === 'function') {
+    window.renderCloudCardsPage = function (...args) {
+      const r = origCloud.apply(this, args);
+      updateCombinedPDFBar();
+      return r;
+    };
+  }
+})();
+
+// Also make sure it shows on initial load
+document.addEventListener('DOMContentLoaded', () => setTimeout(updateCombinedPDFBar, 300));
 function clearCardSelection() {
   selectedCards.clear();
   cardLookup.clear();
