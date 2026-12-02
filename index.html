@@ -10,6 +10,92 @@
   <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <style>
+    /* ===== Combined PDF / Selection ===== */
+.card-select-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0 8px 0;
+  border-bottom: 1px dashed #e0e7ef;
+  margin-bottom: 8px;
+}
+.card-select-row input[type="checkbox"] {
+  width: 18px; height: 18px;
+  accent-color: #1a73e8;
+  cursor: pointer;
+}
+.card-select-row label {
+  font-size: 12px;
+  color: #5f6b7a;
+  cursor: pointer;
+  user-select: none;
+}
+.stop-card-item.selected {
+  border-color: #1a73e8 !important;
+  background: #f0f7ff !important;
+  box-shadow: 0 0 0 2px rgba(26,115,232,.15);
+}
+
+#combinedPdfBar {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: linear-gradient(135deg, #1a73e8, #0d47a1);
+  color: #fff;
+  padding: 12px 22px;
+  border-radius: 50px;
+  box-shadow: 0 8px 30px rgba(0,0,0,.35);
+  z-index: 998;
+  display: none;
+  align-items: center;
+  gap: 14px;
+  font-weight: 600;
+  font-size: 14px;
+  animation: slideUp .25s ease;
+}
+#combinedPdfBar .count-badge {
+  background: rgba(255,255,255,.25);
+  padding: 4px 12px;
+  border-radius: 20px;
+  font-size: 13px;
+}
+#combinedPdfBar button {
+  padding: 8px 16px;
+  border: none;
+  border-radius: 22px;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all .2s;
+}
+#combinedPdfBar .btn-gen {
+  background: #fff;
+  color: #1a73e8;
+}
+#combinedPdfBar .btn-gen:hover { background: #e8f0fe; transform: translateY(-1px); }
+#combinedPdfBar .btn-clear {
+  background: rgba(255,255,255,.15);
+  color: #fff;
+}
+#combinedPdfBar .btn-clear:hover { background: rgba(255,255,255,.28); }
+
+@media (max-width: 600px) {
+  #combinedPdfBar {
+    bottom: 12px;
+    padding: 10px 14px;
+    gap: 8px;
+    font-size: 12px;
+    flex-wrap: wrap;
+    justify-content: center;
+    width: calc(100% - 24px);
+    border-radius: 20px;
+  }
+  #combinedPdfBar button { padding: 6px 12px; font-size: 12px; }
+}
     /* Observation detail modal */
 #observationDetailModal .modal-content {
   padding: 0;
@@ -781,7 +867,16 @@
 </div>
 
 </div>
-
+<!-- Combined PDF floating action bar -->
+<div id="combinedPdfBar">
+  <span class="count-badge"><i class="fas fa-check-square"></i> <span id="combinedPdfCount">0</span> selected</span>
+  <button class="btn-gen" onclick="generateCombinedPDFNew()">
+    <i class="fas fa-file-pdf"></i> Generate Combined PDF
+  </button>
+  <button class="btn-clear" onclick="clearCardSelection()">
+    <i class="fas fa-times"></i> Clear
+  </button>
+</div>
 <div class="toast-container" id="toastContainer"></div>
 
 <script>
@@ -2186,8 +2281,10 @@ function renderCloudCards(container, cards) {
 
   let html = '';
   cards.forEach((card, index) => {
+    const selKey   = registerCardForLookup(card);
+    const isSel    = selectedCards.has(selKey);
     const date = card.Timestamp ? new Date(card.Timestamp).toLocaleDateString() : 'N/A';
-    const statusBadge = getStatusBadge(card.Status);
+        const statusBadge = getStatusBadge(card.Status);
     const typeBadge = getTypeBadge(card.ObservationType);
     const respDept = card.ResponsibleDepartment || '';
     const approval = card.Approval || 'pending';
@@ -2198,7 +2295,12 @@ const authType = (card.AuthType || card.authType || 'guest').toLowerCase();
 
        const canAddCA = (isHSEQ) || (userDept && respDept && userDept === respDept);
 
-    html += `<div class="stop-card-item">
+   html += `<div class="stop-card-item${isSel ? ' selected' : ''}">
+      <div class="card-select-row">
+        <input type="checkbox" data-key="${escHtml(selKey)}" ${isSel ? 'checked' : ''}
+               onchange="toggleCardSelection(this.getAttribute('data-key'), this.checked)" />
+        <label onclick="this.previousElementSibling.click()">Select for combined PDF</label>
+      </div>
       <div class="top-row">
 <div class="obs-text" style="cursor:pointer;" onclick="openObservationDetail('cloud', ${index})" title="Click to view details">
   ${escHtml(card.Observation || 'No description')}
@@ -3092,92 +3194,10 @@ caHtml += `<p><strong>${t('date')}:</strong> ${formatSimpleDateTime(card.Correct
 // ================================================================
 // PDF OPTION 2 – HAZARD OBSERVATION CARD FORM (F.S.OO.007 style)
 // ================================================================
-function generatePDFNew(type, index) {
-  const cards = type === 'my' ? (window._myCards || []) : (window._cloudCards || []);
-  const card = cards[index];
-  if (!card) return;
-
-  const reporter     = card.Reporter || card.reporter || '';
-  const reporterId   = card.ReporterId || card.reporterId || '';
-  const jobTitle     = card.Job || card.job || '';
-  const area         = card.Area || card.area || '';
-  const location     = (card.Location || card.location || '') || area;
-  const ts           = formatSimpleDateTime(card.Timestamp || card.timestamp);
-  const obsType      = (card.ObservationType || card.obsType || '').toLowerCase();
-  const observation  = card.Observation || card.observation || '';
-  const recommendation = card.Recommendation || card.recommendation || '';
-  const respDept     = card.ResponsibleDepartment || card.respDept || '';
-  const targetDate   = card.TargetDate || card.targetDate || '';
-  const imageUrl     = card.ImageUrl || card.imageUrl || '';
-  const caImage      = card.CorrectiveActionImage || '';
-  const caDescription = card.CorrectiveActionDescription || '';
-  const caBy         = card.CorrectiveActionBy || '';
-  const caDate       = card.CorrectiveActionDate ? formatSimpleDateTime(card.CorrectiveActionDate) : '';
-
-  let checks = {};
-  try { checks = JSON.parse(card.SafetyChecks || '{}'); } catch(e) {}
-
-  const isA = obsType === 'unsafe_act';
-  const isN = obsType === 'near_miss';
-  const isC = obsType === 'unsafe_condition';
-  const isS = obsType === 'positive';
-
-  // Small square box with optional X inside
-const box = (letter, checked, en, ar) =>
-  `<span style="display:inline-block;width:13px;height:13px;border:1.2px solid #333;text-align:center;line-height:12px;font-weight:bold;font-size:9px;vertical-align:middle;margin-right:4px;background:${checked ? '#1a73e8' : '#fff'};color:${checked ? '#fff' : '#333'};">${checked ? 'X' : ''}</span><span style="vertical-align:middle;">${letter} ${en} <span style="color:#666;font-size:8px;direction:rtl;">${ar}</span></span>`;
-  const categories = safetyChecklists.hse.generalHazards;
-  const lsr        = safetyChecklists.hse.lifeSavingRules;
-
-  // Category checkbox row builder (with Arabic label on the right)
-  const catItemHtml = (item, categoryName) => {
-    const key = categoryName + '_' + item.en.replace(/\s/g, '_');
-    const affected = checks[key] === false;   // unsafe → counted as "affected"
-    return `<div style="display:flex;align-items:center;gap:5px;font-size:9px;margin-bottom:3px;break-inside:avoid;line-height:1.3;">
-      <span style="display:inline-block;width:11px;height:11px;border:1.2px solid #333;text-align:center;line-height:10px;font-weight:bold;font-size:8px;color:#fff;background:${affected ? '#1a73e8' : '#fff'};">${affected ? 'X' : ''}</span>
-      <span style="flex:1;">${item.en}</span>
-      ${item.ar ? `<span style="color:#666;font-size:8px;direction:rtl;">${item.ar}</span>` : ''}
-    </div>`;
-  };
-
-  const catHtml = categories.map(it => catItemHtml(it, 'generalHazards')).join('');
-const lsrHtml = lsr.map(item => {
-  const key = 'lifeSavingRules_' + item.en.replace(/\s/g, '_');
-  const affected = checks[key] === false;
-  return `<div style="display:flex;align-items:center;gap:5px;font-size:9.5px;line-height:1.3;">
-    <span style="display:inline-block;width:11px;height:11px;border:1.2px solid #333;text-align:center;line-height:10px;font-weight:bold;font-size:8px;color:#fff;background:${affected ? '#1a73e8' : '#fff'};flex-shrink:0;">${affected ? 'X' : ''}</span>
-    <span style="white-space:nowrap;">${item.en}</span>
-    ${item.ar ? `<span style="color:#666;font-size:8px;direction:rtl;white-space:nowrap;margin-left:auto;">${item.ar}</span>` : ''}
-  </div>`;
-}).join('');
-  const riskLevel = card.RiskLevel || '';
-const riskColors = {
-  critical: '#7f0000',
-  high:     '#d32f2f',
-  medium:   '#e37400',
-  low:      '#0f9d58'
-};
-const riskArabicMap = { Critical: 'حرج', High: 'عالي', Medium: 'متوسط', Low: 'منخفض' };
-
-const riskRowHtml = ['Critical','High','Medium','Low'].map(lvl => {
-  const checked = riskLevel.toLowerCase() === lvl.toLowerCase();
-  const c = riskColors[lvl.toLowerCase()];
-  return `<span style="display:inline-flex; align-items:center; gap:8px; padding:5px 14px;
-    border:1.5px solid ${checked ? c : '#ccc'}; border-radius:18px;
-    font-size:10px; font-weight:${checked ? 'bold' : 'normal'};
-    background:${checked ? c : '#fff'}; color:${checked ? '#fff' : '#666'};">
-    <span style="display:inline-block; width:9px; height:9px; border:1px solid ${checked ? '#fff' : '#999'}; border-radius:50%; background:${checked ? '#fff' : 'transparent'};flex-shrink:0;"></span>
-    <span>${lvl}</span>
-    <span style="font-size:10px;direction:rtl;">${riskArabicMap[lvl]}</span>
-  </span>`;
-}).join('');
-  const logoUrl  = companyConfig.logo || '';
-  const logoHtml = logoUrl ? `<img src="${logoUrl}" style="max-height:50px;max-width:100%;" alt="Logo">` : '';
-  const code     = companyConfig.code || 'F.S.OO.007';
-  const title    = companyConfig.pdfTitle || 'Hazard Observation Card';
-
-  const html = `<!DOCTYPE html>
-<html><head><meta charset="UTF-8"><title>${title}</title>
-<style>
+// ================================================================
+// FORM PDF – SHARED CSS + PAGE BUILDER
+// ================================================================
+const FORM_PDF_CSS = `
   @page { margin: 0.2in; size: A4 portrait; }
   * { box-sizing: border-box; }
   body { font-family:'Segoe UI', Arial, sans-serif; font-size:10px; color:#1a2332; margin:0; padding:0; background:#fff; }
@@ -3203,19 +3223,98 @@ const riskRowHtml = ['Critical','High','Medium','Low'].map(lvl => {
   .photo-label { font-size:8px; color:#888; font-style:italic; margin-bottom:4px; }
   .small-row td { height:34px; }
   .tiny-row td { height:24px; }
-</style></head><body>
+`;
 
+// Builds the body markup for ONE observation card.
+// pageNum / totalPages default to 1/1 so the single-card PDF is unchanged.
+function buildFormPDFPageHTML(card, pageNum = 1, totalPages = 1) {
+  const reporter     = card.Reporter || card.reporter || '';
+  const reporterId   = card.ReporterId || card.reporterId || '';
+  const jobTitle     = card.Job || card.job || '';
+  const area         = card.Area || card.area || '';
+  const location     = (card.Location || card.location || '') || area;
+  const ts           = formatSimpleDateTime(card.Timestamp || card.timestamp);
+  const obsType      = (card.ObservationType || card.obsType || '').toLowerCase();
+  const observation  = card.Observation || card.observation || '';
+  const recommendation = card.Recommendation || card.recommendation || '';
+  const respDept     = card.ResponsibleDepartment || card.respDept || '';
+  const targetDate   = card.TargetDate || card.targetDate || '';
+  const imageUrl     = card.ImageUrl || card.imageUrl || '';
+  const caImage      = card.CorrectiveActionImage || '';
+  const caDescription = card.CorrectiveActionDescription || '';
+  const caBy         = card.CorrectiveActionBy || '';
+  const caDate       = card.CorrectiveActionDate ? formatSimpleDateTime(card.CorrectiveActionDate) : '';
+
+  let checks = {};
+  try { checks = JSON.parse(card.SafetyChecks || '{}'); } catch (e) {}
+
+  const isA = obsType === 'unsafe_act';
+  const isN = obsType === 'near_miss';
+  const isC = obsType === 'unsafe_condition';
+  const isS = obsType === 'positive';
+
+  const box = (letter, checked, en, ar) =>
+    `<span style="display:inline-block;width:13px;height:13px;border:1.2px solid #333;text-align:center;line-height:12px;font-weight:bold;font-size:9px;vertical-align:middle;margin-right:4px;background:${checked ? '#1a73e8' : '#fff'};color:${checked ? '#fff' : '#333'};">${checked ? 'X' : ''}</span><span style="vertical-align:middle;">${letter} ${en} <span style="color:#666;font-size:8px;direction:rtl;">${ar}</span></span>`;
+
+  const categories = safetyChecklists.hse.generalHazards;
+  const lsr        = safetyChecklists.hse.lifeSavingRules;
+
+  const catItemHtml = (item, categoryName) => {
+    const key = categoryName + '_' + item.en.replace(/\s/g, '_');
+    const affected = checks[key] === false;
+    return `<div style="display:flex;align-items:center;gap:5px;font-size:9px;margin-bottom:3px;break-inside:avoid;line-height:1.3;">
+      <span style="display:inline-block;width:11px;height:11px;border:1.2px solid #333;text-align:center;line-height:10px;font-weight:bold;font-size:8px;color:#fff;background:${affected ? '#1a73e8' : '#fff'};">${affected ? 'X' : ''}</span>
+      <span style="flex:1;">${item.en}</span>
+      ${item.ar ? `<span style="color:#666;font-size:8px;direction:rtl;">${item.ar}</span>` : ''}
+    </div>`;
+  };
+
+  const catHtml = categories.map(it => catItemHtml(it, 'generalHazards')).join('');
+  const lsrHtml = lsr.map(item => {
+    const key = 'lifeSavingRules_' + item.en.replace(/\s/g, '_');
+    const affected = checks[key] === false;
+    return `<div style="display:flex;align-items:center;gap:5px;font-size:9.5px;line-height:1.3;">
+      <span style="display:inline-block;width:11px;height:11px;border:1.2px solid #333;text-align:center;line-height:10px;font-weight:bold;font-size:8px;color:#fff;background:${affected ? '#1a73e8' : '#fff'};flex-shrink:0;">${affected ? 'X' : ''}</span>
+      <span style="white-space:nowrap;">${item.en}</span>
+      ${item.ar ? `<span style="color:#666;font-size:8px;direction:rtl;white-space:nowrap;margin-left:auto;">${item.ar}</span>` : ''}
+    </div>`;
+  }).join('');
+
+  const riskLevel = card.RiskLevel || '';
+  const riskColors = { critical: '#7f0000', high: '#d32f2f', medium: '#e37400', low: '#0f9d58' };
+  const riskArabicMap = { Critical: 'حرج', High: 'عالي', Medium: 'متوسط', Low: 'منخفض' };
+
+  const riskRowHtml = ['Critical','High','Medium','Low'].map(lvl => {
+    const checked = riskLevel.toLowerCase() === lvl.toLowerCase();
+    const c = riskColors[lvl.toLowerCase()];
+    return `<span style="display:inline-flex; align-items:center; gap:8px; padding:5px 14px;
+      border:1.5px solid ${checked ? c : '#ccc'}; border-radius:18px;
+      font-size:10px; font-weight:${checked ? 'bold' : 'normal'};
+      background:${checked ? c : '#fff'}; color:${checked ? '#fff' : '#666'};">
+      <span style="display:inline-block; width:9px; height:9px; border:1px solid ${checked ? '#fff' : '#999'}; border-radius:50%; background:${checked ? '#fff' : 'transparent'};flex-shrink:0;"></span>
+      <span>${lvl}</span>
+      <span style="font-size:10px;direction:rtl;">${riskArabicMap[lvl]}</span>
+    </span>`;
+  }).join('');
+
+  const logoUrl  = companyConfig.logo || '';
+  const logoHtml = logoUrl ? `<img src="${logoUrl}" style="max-height:50px;max-width:100%;" alt="Logo">` : '';
+  const code     = companyConfig.code || 'F.S.OO.007';
+  const title    = companyConfig.pdfTitle || 'Hazard Observation Card';
+
+  // NOTE: returns the body content only (no <html>, <head>, <style>)
+  return `
 <table class="outer">
   <tr>
-<td class="lbl" style="width:70%;">${escHtml(companyConfig.companyName || currentUser.companyName || '')}</td>
+    <td class="lbl" style="width:70%;">${escHtml(companyConfig.companyName || currentUser.companyName || '')}</td>
     <td class="logo-cell" rowspan="3">${logoHtml}</td>
   </tr>
   <tr>
     <td class="small">DEPARTMENT: <b>HSE</b> &nbsp;&nbsp;|&nbsp;&nbsp; FORM CODE: <b>${code}</b></td>
   </tr>
   <tr>
-  <td class="small">TITLE: <b>${escHtml(title)}</b> &nbsp;&nbsp;|&nbsp;&nbsp; REV. NUMBER: <b>01</b> &nbsp;&nbsp;|&nbsp;&nbsp; PAGE: <b style="color:#1a73e8;">1 OF 1</b></td>
-</tr>
+    <td class="small">TITLE: <b>${escHtml(title)}</b> &nbsp;&nbsp;|&nbsp;&nbsp; REV. NUMBER: <b>01</b> &nbsp;&nbsp;|&nbsp;&nbsp; PAGE: <b style="color:#1a73e8;">${pageNum} OF ${totalPages}</b></td>
+  </tr>
 </table>
 
 <div class="card">
@@ -3232,21 +3331,21 @@ const riskRowHtml = ['Critical','High','Medium','Low'].map(lvl => {
       <td>${ts}</td>
     </tr>
     <tr>
-    <td class="label-cell">Name<span class="ar">الاسم</span></td>
-<td>
-  <span style="font-weight:bold;">${escHtml(reporter)}</span>${reporterId ? ` <span style="color:#1a73e8;font-weight:600;">(ID: ${escHtml(reporterId)})</span>` : ''}
-  ${jobTitle ? '<br><span style="font-size:8px;color:#666;">' + escHtml(jobTitle) + '</span>' : ''}
-</td>
+      <td class="label-cell">Name<span class="ar">الاسم</span></td>
+      <td>
+        <span style="font-weight:bold;">${escHtml(reporter)}</span>${reporterId ? ` <span style="color:#1a73e8;font-weight:600;">(ID: ${escHtml(reporterId)})</span>` : ''}
+        ${jobTitle ? '<br><span style="font-size:8px;color:#666;">' + escHtml(jobTitle) + '</span>' : ''}
+      </td>
       <td class="label-cell">Classification<span class="ar">التصنيف</span></td>
       <td style="padding:4px 6px;">
         <table style="width:100%; border-collapse:collapse;">
           <tr>
-    <td style="border:none;padding:2px 0;font-size:9px;">${box('A', isA, 'Unsafe Act', 'تصرف غير آمن')}</td>
-<td style="border:none;padding:2px 0;font-size:9px;">${box('C', isC, 'Unsafe Condition', 'ظرف غير آمن')}</td>
+            <td style="border:none;padding:2px 0;font-size:9px;">${box('A', isA, 'Unsafe Act', 'تصرف غير آمن')}</td>
+            <td style="border:none;padding:2px 0;font-size:9px;">${box('C', isC, 'Unsafe Condition', 'ظرف غير آمن')}</td>
           </tr>
           <tr>
-  <td style="border:none;padding:2px 0;font-size:9px;">${box('N', isN, 'Near Miss', 'حادث وشيك')}</td>
-<td style="border:none;padding:2px 0;font-size:9px;">${box('S', isS, 'Positive observation', 'ملاحظة إيجابية')}</td>
+            <td style="border:none;padding:2px 0;font-size:9px;">${box('N', isN, 'Near Miss', 'حادث وشيك')}</td>
+            <td style="border:none;padding:2px 0;font-size:9px;">${box('S', isS, 'Positive observation', 'ملاحظة إيجابية')}</td>
           </tr>
         </table>
       </td>
@@ -3259,13 +3358,14 @@ const riskRowHtml = ['Critical','High','Medium','Low'].map(lvl => {
   <div class="section-bar">Life Saving Rules &nbsp;|&nbsp; قواعد الحفاظ على الحياة</div>
   <div class="lsr-wrap">${lsrHtml}</div>
   <div style="display:flex; align-items:center; gap:12px; padding:6px 12px; border-top:1px solid #1a2332; border-bottom:1px solid #1a2332; background:#f8faff;">
-  <div style="background:#1a2332; color:#fff; font-weight:bold; font-size:10px; padding:6px 14px; border-radius:4px; white-space:nowrap;">
-    ${t('riskLevel')} &nbsp;|&nbsp; مستوى الخطورة
+    <div style="background:#1a2332; color:#fff; font-weight:bold; font-size:10px; padding:6px 14px; border-radius:4px; white-space:nowrap;">
+      ${t('riskLevel')} &nbsp;|&nbsp; مستوى الخطورة
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; padding:2px 0;">
+      ${riskRowHtml}
+    </div>
   </div>
-  <div style="display:flex; gap:8px; flex-wrap:wrap; padding:2px 0;">
-    ${riskRowHtml}
-  </div>
-</div>
+
   <table class="grid" style="border-top:1px solid #1a2332;">
     <tr>
       <td class="label-cell">Description<span class="ar">الوصف</span></td>
@@ -3303,17 +3403,30 @@ const riskRowHtml = ['Critical','High','Medium','Low'].map(lvl => {
     </tr>
   </table>
 
- 
-
-   <table class="grid">
+  <table class="grid">
     <tr class="tiny-row">
       <td class="label-cell">Signature<span class="ar">التوقيع</span></td>
       <td style="font-weight:bold;font-size:10px;">${escHtml(reporter)}${reporterId ? ' <span style="font-weight:normal;color:#666;font-size:9px;">(' + escHtml(reporterId) + ')</span>' : ''}</td>
     </tr>
   </table>
-</div>
+</div>`;
+}
 
-</body></html>`;
+// ================================================================
+// SINGLE-CARD FORM PDF (unchanged behavior)
+// ================================================================
+function generatePDFNew(type, index) {
+  const cards = type === 'my' ? (window._myCards || []) : (window._cloudCards || []);
+  const card = cards[index];
+  if (!card) return;
+
+  const title    = companyConfig.pdfTitle || 'Hazard Observation Card';
+  const bodyHTML = buildFormPDFPageHTML(card, 1, 1);
+
+  const html = `<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>${escHtml(title)}</title>
+<style>${FORM_PDF_CSS}</style></head>
+<body>${bodyHTML}</body></html>`;
 
   const win = window.open('', '_blank');
   if (!win) { showToast('Please allow popups.', 'error'); return; }
@@ -4557,6 +4670,349 @@ function buildObservationDetailHTML(card, source, index) {
     </div>
   </div>`;
 }
+
+// =================================================================
+// COMBINED PDF – MULTI-OBSERVATION EXPORT
+// =================================================================
+let selectedCards = new Set();  // set of string keys
+let cardLookup    = new Map();  // key -> card object
+
+function getCardKey(card) {
+  if (card.ClientId)  return 'c_' + card.ClientId;
+  if (card.clientId)  return 'c_' + card.clientId;
+  if (card._local && card._localIndex !== undefined) return 'l_' + card._localIndex;
+  return 'r_' + (card._sheetRowIndex || 0) + '_' +
+         (card.Reporter || '').replace(/\s/g,'') + '_' +
+         (card.Timestamp || card.timestamp || '');
+}
+
+function registerCardForLookup(card) {
+  const key = getCardKey(card);
+  cardLookup.set(key, card);
+  return key;
+}
+
+function toggleCardSelection(key, checked) {
+  if (checked) selectedCards.add(key);
+  else         selectedCards.delete(key);
+  updateCombinedPDFBar();
+  // visually highlight card
+  const cb = document.querySelector(`input[data-key="${CSS.escape(key)}"]`);
+  if (cb) {
+    const item = cb.closest('.stop-card-item');
+    if (item) item.classList.toggle('selected', checked);
+  }
+}
+
+function updateCombinedPDFBar() {
+  const bar = $('combinedPdfBar');
+  if (!bar) return;
+  const n = selectedCards.size;
+  $('combinedPdfCount').textContent = n;
+  bar.style.display = n > 0 ? 'flex' : 'none';
+}
+
+function clearCardSelection() {
+  selectedCards.clear();
+  cardLookup.clear();
+  updateCombinedPDFBar();
+  document.querySelectorAll('.stop-card-item.selected').forEach(el => el.classList.remove('selected'));
+  document.querySelectorAll('.card-select-row input[type="checkbox"]').forEach(cb => cb.checked = false);
+}
+
+function selectAllCloudCards() {
+  cloudFilteredCards.forEach(card => {
+    const key = registerCardForLookup(card);
+    selectedCards.add(key);
+  });
+  renderCloudCardsPage();
+  updateCombinedPDFBar();
+}
+
+function selectAllMyCards() {
+  (window._myCards || []).forEach(card => {
+    const key = registerCardForLookup(card);
+    selectedCards.add(key);
+  });
+  loadMyCards();
+  updateCombinedPDFBar();
+}
+
+// =================================================================
+// COMBINED PDF GENERATOR
+// =================================================================
+function generateCombinedPDFNew() {
+  if (selectedCards.size === 0) {
+    showToast('Please select at least one observation', 'error');
+    return;
+  }
+
+  // Deduplicate (My Cards + Cloud may share the same underlying row)
+  const seen  = new Set();
+  const cards = [];
+  selectedCards.forEach(key => {
+    const c = cardLookup.get(key);
+    if (!c) return;
+    const dk = c.ClientId || c.clientId || c._sheetRowIndex || key;
+    if (seen.has(dk)) return;
+    seen.add(dk);
+    cards.push(c);
+  });
+  if (cards.length === 0) {
+    showToast('Selected cards not found. Please re-select.', 'error');
+    return;
+  }
+
+  // Chronological order
+  cards.sort((a, b) => {
+    const ta = parseAnyDate(a.Timestamp || a.timestamp)?.getTime() || 0;
+    const tb = parseAnyDate(b.Timestamp || b.timestamp)?.getTime() || 0;
+    return ta - tb;
+  });
+
+  const total = cards.length;
+  const title = companyConfig.pdfTitle || 'Hazard Observation Card';
+
+  // One full-page wrapper per card, each calling the SAME builder
+  const pagesHTML = cards.map((card, i) => {
+    const isLast  = i === cards.length - 1;
+    const pageHTML = buildFormPDFPageHTML(card, i + 1, total);
+    return `<div style="page-break-after:${isLast ? 'auto' : 'always'};break-after:${isLast ? 'auto' : 'page'};">${pageHTML}</div>`;
+  }).join('');
+
+  const html = `<!DOCTYPE html>
+<html><head><meta charset="UTF-8">
+<title>${escHtml(title)} – Combined (${total})</title>
+<style>
+${FORM_PDF_CSS}
+  .print-toolbar {
+    position: sticky; top: 0; z-index: 100;
+    background: #1a73e8; color: #fff;
+    padding: 10px 20px; display: flex; gap: 12px;
+    align-items: center; justify-content: center;
+  }
+  .print-toolbar button {
+    padding: 8px 20px; border: none; border-radius: 6px;
+    background: #fff; color: #1a73e8; font-weight: bold;
+    cursor: pointer; font-size: 11pt;
+  }
+  .print-toolbar button:hover { background: #e8f0fe; }
+  .print-toolbar span { font-weight: bold; }
+  @media print { .print-toolbar { display: none !important; } }
+</style></head>
+<body>
+  <div class="print-toolbar">
+    <span><i class="fas fa-file-pdf"></i> ${total} observation(s) — one per page</span>
+    <button onclick="window.print()"><i class="fas fa-print"></i> Print / Save as PDF</button>
+    <button onclick="window.close()"><i class="fas fa-times"></i> Close</button>
+  </div>
+  ${pagesHTML}
+</body></html>`;
+
+  const win = window.open('', '_blank');
+  if (!win) {
+    showToast('Popup blocked – please allow popups for this site.', 'error');
+    return;
+  }
+  win.document.write(html);
+  win.document.close();
+
+  // Wait for all images to load (max ~9s), then open print dialog
+  let tries = 0;
+  const check = () => {
+    const imgs = win.document.querySelectorAll('img');
+    if ([...imgs].every(i => i.complete) || tries > 30) {
+      try { win.focus(); win.print(); } catch (e) {}
+    } else {
+      tries++;
+      setTimeout(check, 300);
+    }
+  };
+  setTimeout(check, 800);
+}
+// ---------- Form builder for one observation ----------
+function buildObservationFormHTML(card, pageNum, totalPages) {
+  const date       = formatSimpleDateTime(card.Timestamp || card.timestamp) || 'N/A';
+  const status     = card.Status || card.status || 'Pending';
+  const type       = card.ObservationType || card.obsType || '';
+  const respDept   = card.ResponsibleDepartment || card.respDept || '';
+  const risk       = card.RiskLevel || '';
+  const approval   = card.Approval || 'pending';
+  const reporter   = card.Reporter || card.reporter || '';
+  const reporterId = card.ReporterId || card.reporterId || '';
+  const job        = card.Job || card.job || '';
+  const dept       = card.Department || card.department || '';
+  const area       = card.Area || card.area || '';
+  const location   = card.Location || card.location || '';
+  const obs        = card.Observation || card.observation || '';
+  const rec        = card.Recommendation || card.recommendation || '';
+  const targetDate = card.TargetDate || card.targetDate || '';
+
+  let safetyChecks = {};
+  try {
+    const sc = card.SafetyChecks || card.safetyChecks;
+    if (sc) safetyChecks = typeof sc === 'string' ? JSON.parse(sc) : sc;
+  } catch (e) {}
+
+  let imageSrc = card.ImageUrl || card.imageUrl || '';
+  if (!imageSrc && (card.imageBase64 || card.ImageBase64)) {
+    imageSrc = `data:image/jpeg;base64,${card.imageBase64 || card.ImageBase64}`;
+  }
+
+  const caDesc  = card.CorrectiveActionDescription || '';
+  const caBy    = card.CorrectiveActionBy || '';
+  const caDate  = card.CorrectiveActionDate || '';
+  const caImage = card.CorrectiveActionImage || '';
+
+  const unsafeItems = Object.entries(safetyChecks)
+    .filter(([, v]) => v === false)
+    .map(([k]) => k.replace(/_/g, ' '));
+
+  const typeLabels = {
+    unsafe_condition: 'Unsafe Condition',
+    unsafe_act:       'Unsafe Act',
+    near_miss:        'Near Miss',
+    positive:         'Positive Observation'
+  };
+  const typeLabel = typeLabels[type] || type || '-';
+
+  return `
+<div class="form-page">
+  <div class="form-header">
+    <div>
+      <div class="form-title">Hazard Observation Card</div>
+      <div class="form-subtitle">STOP Card System – F.S.OO.007</div>
+    </div>
+    <div class="form-meta">
+      <div>Page ${pageNum} of ${totalPages}</div>
+      <div>Approval: ${escHtml(approval)}</div>
+    </div>
+  </div>
+
+  <table class="form-table">
+    <tr>
+      <td class="label">Reporter</td><td class="value">${escHtml(reporter)}</td>
+      <td class="label">Reporter ID</td><td class="value">${escHtml(reporterId)}</td>
+    </tr>
+    <tr>
+      <td class="label">Job Title</td><td class="value">${escHtml(job)}</td>
+      <td class="label">Department</td><td class="value">${escHtml(dept)}</td>
+    </tr>
+    <tr>
+      <td class="label">Area</td><td class="value">${escHtml(area)}</td>
+      <td class="label">Location</td><td class="value">${escHtml(location)}</td>
+    </tr>
+    <tr>
+      <td class="label">Date / Time</td><td class="value">${date}</td>
+      <td class="label">Observation Type</td><td class="value">${escHtml(typeLabel)}</td>
+    </tr>
+    <tr>
+      <td class="label">Status</td><td class="value">${escHtml(status)}</td>
+      <td class="label">Risk Level</td><td class="value">${escHtml(risk || '-')}</td>
+    </tr>
+    <tr>
+      <td class="label">Target Date</td><td class="value">${escHtml(targetDate)}</td>
+      <td class="label">Responsible Dept.</td><td class="value">${escHtml(respDept)}</td>
+    </tr>
+  </table>
+
+  <div class="form-section">
+    <div class="section-title">Observation</div>
+    <div class="section-content">${escHtml(obs).replace(/\n/g, '<br>')}</div>
+  </div>
+
+  ${imageSrc ? `<div class="form-section">
+    <div class="section-title">Photo / Evidence</div>
+    <div class="section-content" style="text-align:center;">
+      <img src="${imageSrc}" class="form-image" alt="Evidence" />
+    </div>
+  </div>` : ''}
+
+  <div class="form-section">
+    <div class="section-title">Recommendation / Action Taken</div>
+    <div class="section-content">${escHtml(rec || '-').replace(/\n/g, '<br>')}</div>
+  </div>
+
+  ${unsafeItems.length > 0 ? `
+  <div class="form-section">
+    <div class="section-title" style="background:#d32f2f;">Unsafe Checks (${unsafeItems.length})</div>
+    <div class="section-content">
+      <ul style="margin:0;padding-left:20px;">
+        ${unsafeItems.map(i => `<li>${escHtml(i)}</li>`).join('')}
+      </ul>
+    </div>
+  </div>` : ''}
+
+  ${(caDesc || caImage || caBy) ? `
+  <div class="form-section">
+    <div class="section-title" style="background:#e37400;">Corrective Action</div>
+    <div class="section-content">
+      ${caDesc ? `<div><b>Description:</b> ${escHtml(caDesc).replace(/\n/g, '<br>')}</div>` : ''}
+      ${caBy ? `<div style="margin-top:6px;"><b>By:</b> ${escHtml(caBy)}${caDate ? ' &nbsp;|&nbsp; <b>Date:</b> ' + escHtml(caDate) : ''}</div>` : ''}
+      ${caImage ? `<div style="text-align:center;margin-top:8px;"><img src="${caImage}" class="form-image" /></div>` : ''}
+    </div>
+  </div>` : ''}
+
+  <div class="form-footer">
+    <div>Generated: ${new Date().toLocaleString()}</div>
+    <div>Signature: __________________________</div>
+  </div>
+</div>`;
+}
+
+// ---------- Print CSS for combined document ----------
+const COMBINED_FORM_CSS = `
+  @page { size: A4; margin: 12mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Arial, sans-serif; font-size: 10pt; color: #000; background: #f0f0f0; }
+  .print-toolbar {
+    position: sticky; top: 0; z-index: 100;
+    background: #1a73e8; color: #fff; padding: 10px 20px;
+    display: flex; gap: 12px; align-items: center; justify-content: center;
+    box-shadow: 0 2px 8px rgba(0,0,0,.2);
+  }
+  .print-toolbar button {
+    padding: 8px 20px; border: none; border-radius: 6px;
+    background: #fff; color: #1a73e8; font-weight: bold;
+    cursor: pointer; font-size: 11pt;
+  }
+  .print-toolbar button:hover { background: #f0f4f8; }
+  .print-toolbar span { font-weight: bold; }
+  .form-page {
+    width: 210mm; min-height: 297mm;
+    background: #fff; margin: 10px auto; padding: 12mm;
+    page-break-after: always; position: relative;
+    box-shadow: 0 2px 12px rgba(0,0,0,.1);
+  }
+  .form-page:last-child { page-break-after: auto; }
+  .form-header {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    border-bottom: 3px solid #1a73e8; padding-bottom: 8px; margin-bottom: 12px;
+  }
+  .form-title { font-size: 16pt; font-weight: bold; color: #1a73e8; }
+  .form-subtitle { font-size: 9pt; color: #666; margin-top: 2px; }
+  .form-meta { text-align: right; font-size: 9pt; color: #666; }
+  .form-meta div { margin-bottom: 2px; }
+  .form-table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+  .form-table td { border: 1px solid #999; padding: 5px 8px; font-size: 9.5pt; vertical-align: top; }
+  .form-table td.label { background: #f0f4f8; font-weight: bold; width: 16%; }
+  .form-table td.value { width: 34%; }
+  .form-section { margin-bottom: 10px; }
+  .section-title { background: #1a73e8; color: #fff; padding: 5px 10px; font-weight: bold; font-size: 10pt; }
+  .section-content { border: 1px solid #999; border-top: none; padding: 8px 10px; min-height: 36px; font-size: 9.5pt; line-height: 1.4; }
+  .form-image { max-width: 90%; max-height: 200px; border: 1px solid #ccc; margin: 4px 0; }
+  .form-footer {
+    position: absolute; bottom: 8mm; left: 12mm; right: 12mm;
+    display: flex; justify-content: space-between;
+    font-size: 8.5pt; color: #666;
+    border-top: 1px solid #ccc; padding-top: 6px;
+  }
+  @media print {
+    body { background: #fff; }
+    .print-toolbar { display: none !important; }
+    .form-page { margin: 0; box-shadow: none; width: auto; min-height: auto; }
+  }
+`;
 // ================================================================
 // INIT
 // ================================================================
